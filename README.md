@@ -199,11 +199,26 @@
   Если macOS пишет «повреждено» — правый клик по приложению → «Открыть».
   О новой версии лаунчер сообщит сам и даст ссылку на свежий `.dmg`.
 
+## ⚖️ Лицензия
+
+**© 2026 IGROBAR (mdreval). Все права защищены.**
+
+Лаунчер можно **скачивать из [релизов](https://github.com/mdreval/ib-launcher/releases) и пользоваться им для игры**,
+а исходный код — смотреть для ознакомления.
+
+**Без письменного разрешения запрещено:** копировать код целиком или частями, выпускать свои версии, форки
+и лаунчеры на его основе (в том числе под другим названием или логотипом), распространять или продавать лаунчер
+и его код, использовать код, оформление, логотипы и иконки в других проектах.
+
+Полный текст — в файле [LICENSE](LICENSE). Сторонние библиотеки распространяются на условиях своих лицензий.
+Minecraft — товарный знак Mojang Synergies AB; лаунчер не является официальным продуктом Mojang или Microsoft.
+По вопросам разрешений — [Telegram](https://t.me/IGROBAR) или [Discord](https://discord.gg/CxtzR2quvd).
+
 ---
 
 <p align="center">
   Сделано для сервера <b>IGROBAR</b> · <a href="https://t.me/IGROBAR">Telegram</a> ·
   <a href="https://discord.gg/CxtzR2quvd">Discord</a> ·
   <a href="https://igrobar.dynmap.xyz/">Карта сервера</a><br />
-  <sub>Для разработчика: <a href="docs/MAINTAINING.md">docs/MAINTAINING.md</a> · Что нового: <a href="RELEASE_NOTES.md">RELEASE_NOTES.md</a></sub>
+  <sub>Для разработчика: <a href="docs/MAINTAINING.md">docs/MAINTAINING.md</a> · Что нового: <a href="RELEASE_NOTES.md">RELEASE_NOTES.md</a> · <a href="LICENSE">Лицензия</a> — все права защищены</sub>
 </p>
