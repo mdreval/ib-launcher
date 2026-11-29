@@ -11,7 +11,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
-const { safeStorage } = require("electron");
+const { safeStorage, net } = require("electron");
 
 const paths = require("../paths");
 const skins = require("./skins");
@@ -176,9 +176,60 @@ async function addMicrosoft() {
   return view;
 }
 
+// ---------- без интернета ----------
+// Нет связи с Microsoft / Ely.by — не «сессия устарела», а «нет интернета»:
+// тогда игра запускается с сохранённым входом (одиночные миры работают,
+// на сервер без интернета всё равно не зайти).
+
+const NETWORK_ERROR_RE = /fetch failed|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|ENETDOWN|getaddrinfo|socket|network|timed? ?out|aborted|UND_ERR/i;
+const AUTH_TIMEOUT_MS = 15000;
+
+/** Система сама знает, что сети нет (кабель/Wi-Fi отключены). */
+function systemOffline() {
+  try {
+    return !!(net && typeof net.isOnline === "function" && !net.isOnline());
+  } catch (err) {
+    return false;
+  }
+}
+
+function isNetworkFailure(errOrResult) {
+  if (!errOrResult) return false;
+  if (errOrResult.errorType === "network") return true;
+  const parts = [errOrResult.message, errOrResult.error, errOrResult.code, errOrResult.cause && errOrResult.cause.code];
+  return parts.some((p) => typeof p === "string" && NETWORK_ERROR_RE.test(p));
+}
+
+function offlineError(account) {
+  const service = account.type === "microsoft" ? "Microsoft" : "Ely.by";
+  return new AccountError("OFFLINE", `Нет связи с ${service}`);
+}
+
+/** Вход через сеть, но не дольше AUTH_TIMEOUT_MS: без интернета не ждём минутами. */
+async function withAuthTimeout(promise) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Object.assign(new Error("auth timed out"), { code: "ETIMEDOUT" })), AUTH_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function freshMicrosoftAuth(account) {
   const { Microsoft } = require("minecraft-java-core");
-  const refreshed = await new Microsoft("").refresh(account.auth);
+  let refreshed;
+  try {
+    refreshed = await withAuthTimeout(new Microsoft("").refresh(account.auth));
+  } catch (err) {
+    if (isNetworkFailure(err)) throw offlineError(account);
+    throw err;
+  }
+  if (refreshed && refreshed.error && isNetworkFailure(refreshed)) throw offlineError(account);
   if (!refreshed || refreshed.error) {
     throw new AccountError("REAUTH", `Сессия Microsoft для ${account.name} устарела — войдите в аккаунт заново`);
   }
@@ -267,11 +318,21 @@ async function addEly({ login, password, totp }) {
 }
 
 async function freshElyAuth(account) {
-  const { ok, data } = await elyCall("/auth/refresh", {
-    accessToken: account.accessToken,
-    clientToken: account.clientToken,
-    requestUser: true,
-  });
+  let res;
+  try {
+    res = await withAuthTimeout(
+      elyCall("/auth/refresh", {
+        accessToken: account.accessToken,
+        clientToken: account.clientToken,
+        requestUser: true,
+      })
+    );
+  } catch (err) {
+    if (isNetworkFailure(err)) throw offlineError(account);
+    throw err;
+  }
+  const { ok, status, data } = res;
+  if (!ok && status >= 500) throw offlineError(account); // Ely.by сейчас лежит — это не «устарела сессия»
   if (!ok || !data.accessToken) {
     throw new AccountError("REAUTH", `Сессия Ely.by для ${account.name} устарела — войдите в аккаунт заново`);
   }
@@ -296,9 +357,15 @@ async function ensureAuthlibInjector() {
 // ---------- для запуска игры ----------
 
 /** Возвращает authenticator для minecraft-java-core и доп. JVM-аргументы. */
+/**
+ * Вход для запуска игры. Если нет связи с Microsoft / Ely.by — вход не
+ * обновляется, игра запускается с сохранённым (offline: true): одиночные миры
+ * и установленные сборки работают, на сервер без интернета не зайти.
+ */
 async function launchAuth(onLog) {
   const account = selected();
   if (!account) throw new AccountError("NO_ACCOUNT", "Добавьте аккаунт: нажмите на ник в правом верхнем углу");
+  const noNetwork = systemOffline();
 
   if (account.type === "offline") {
     // Свой скин офлайн-профиля — через локальный сервер скинов и
@@ -318,6 +385,7 @@ async function launchAuth(onLog) {
     return {
       account,
       jvmArgs,
+      offline: noNetwork,
       authenticator: {
         access_token: account.uuid,
         client_token: account.uuid,
@@ -330,12 +398,39 @@ async function launchAuth(onLog) {
   }
 
   if (account.type === "microsoft") {
-    const fresh = await freshMicrosoftAuth(account);
+    let fresh;
+    try {
+      if (noNetwork) throw offlineError(account);
+      fresh = await freshMicrosoftAuth(account);
+    } catch (err) {
+      if (err.code !== "OFFLINE" || !account.auth) throw err;
+      return { account, jvmArgs: [], authenticator: account.auth, offline: true };
+    }
     return { account: fresh, jvmArgs: [], authenticator: fresh.auth };
   }
 
   if (account.type === "ely") {
-    const fresh = await freshElyAuth(account);
+    let fresh;
+    try {
+      if (noNetwork) throw offlineError(account);
+      fresh = await freshElyAuth(account);
+    } catch (err) {
+      if (err.code !== "OFFLINE" || !account.accessToken) throw err;
+      // без интернета authlib-injector не подключить (ему нужен сайт Ely.by) — запускаем без него
+      return {
+        account,
+        jvmArgs: [],
+        offline: true,
+        authenticator: {
+          access_token: account.accessToken,
+          client_token: account.clientToken,
+          uuid: account.uuid,
+          name: account.name,
+          user_properties: "{}",
+          meta: { online: false, type: "mojang" },
+        },
+      };
+    }
     const jvmArgs = [];
     try {
       const injector = await ensureAuthlibInjector();

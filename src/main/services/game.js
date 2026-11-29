@@ -929,14 +929,18 @@ async function launch(buildId, opts = {}) {
   const work = cancelCtl.run(token, async () => {
     const auth = await accounts.launchAuth((line) => launcherLine(buildId, line));
     launcherLine(buildId, `Аккаунт: ${auth.account.name} (${auth.account.type})`);
+    if (auth.offline) {
+      launcherLine(buildId, "Нет интернета — запускаю без проверки аккаунта: одиночные миры и установленные сборки работают, на сервер без интернета не зайти");
+    }
 
     build = await freshBuild(buildId);
     if (!build.installed) javaLine(build);
     await syncModpackFor(build, { strict: false });
     addServerToList(build);
-    await skinMod.prepare(build, auth.account, (line) => launcherLine(buildId, line));
+    await skinMod.prepare(build, auth.account, (line) => launcherLine(buildId, line), { offline: !!auth.offline });
 
-    const connectArgs = await quickConnectArgs(build, !!opts.connect);
+    // без интернета сразу на сервер не подключаемся — игра откроет главное меню
+    const connectArgs = auth.offline ? [] : await quickConnectArgs(build, !!opts.connect);
     if (connectArgs.length) launcherLine(buildId, `После загрузки игра сразу подключится к ${build.server_address}`);
     const options = baseOptions(build, auth.authenticator, auth.jvmArgs, connectArgs);
     for (const note of javaEnvNotes) launcherLine(buildId, note);

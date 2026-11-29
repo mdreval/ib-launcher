@@ -218,7 +218,7 @@ async function placeLocalSkin(build, account, textures) {
   }
 }
 
-async function prepare(build, account, log) {
+async function prepare(build, account, log, { offline = false } = {}) {
   try {
     await ensureMod(build, log);
   } catch (err) {
@@ -226,7 +226,8 @@ async function prepare(build, account, log) {
   }
   let textures = null;
   try {
-    if (account) textures = await skinCloud.currentTextures(account);
+    // без интернета скины с Ely.by/Microsoft не спросить — свой скин из лаунчера всё равно подставится
+    if (account && !offline) textures = await skinCloud.currentTextures(account);
   } catch (err) {
     textures = null;
   }
@@ -236,7 +237,7 @@ async function prepare(build, account, log) {
     /* не критично */
   }
   try {
-    await skinCloud.sync(account, log, { textures });
+    if (!offline) await skinCloud.sync(account, log, { textures });
   } catch (err) {
     if (log) log(`Скин не загружен на сервер IGROBAR (${err.message || err}) — другие игроки увидят его после следующего запуска`);
   }
