@@ -43,6 +43,8 @@ function createMainWindow() {
     },
   });
 
+  // Пока интерфейс (пере)загружается, ссылки igrobar:// копятся и отдаются ему после загрузки.
+  mainWindow.webContents.on("did-start-loading", () => require("./services/deeplink").rendererGone());
   mainWindow.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
   mainWindow.once("ready-to-show", () => mainWindow.show());
 
@@ -67,6 +69,7 @@ function createMainWindow() {
   });
 
   mainWindow.on("closed", () => {
+    require("./services/deeplink").rendererGone();
     mainWindow = null;
   });
   return mainWindow;

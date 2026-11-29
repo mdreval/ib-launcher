@@ -151,7 +151,11 @@ function serverBuild(profile, state) {
     loader_version: profile.loader_version,
     modpack: profile.modpack ? { repo: MODPACK_REPO_DEFAULT, asset: "modpack.zip", ...profile.modpack } : null,
     dynmap_url: profile.dynmap_url || null,
+    create_map_url: profile.create_map_url || null,
     mtr_map_url: profile.mtr_map_url || null,
+    // Ежедневный рестарт: "05:00" (или "05:00, 17:00") в поясе restart_timezone.
+    restart_time: profile.restart_time || null,
+    restart_timezone: profile.restart_timezone || null,
     discord: profile.discord || null,
     discord_client_id: profile.discord_client_id || null,
     news_telegram: profile.news_telegram || null,

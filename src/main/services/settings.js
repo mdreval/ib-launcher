@@ -64,6 +64,16 @@ function defaults() {
     skin_cloud_url: "",
     // Статистика лаунчера (services/usage.js): отмечаться ли при запуске.
     usage_stats: true,
+    // Сервер снова в сети после падения/рестарта — уведомление.
+    server_back_notifications: true,
+    // За 10 минут до ежедневного рестарта (если идёт игра) — уведомление.
+    restart_notifications: true,
+    // Время игры в общей таблице лидеров (services/leaderboard.js).
+    leaderboard: true,
+    // Проверка модов перед запуском своих сборок (services/modcheck.js).
+    mod_check: true,
+    // Итоги после закрытия игры: сколько играли, скриншоты, рекорд.
+    session_summary: true,
   };
 }
 

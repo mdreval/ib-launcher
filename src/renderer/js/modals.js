@@ -191,7 +191,54 @@
       if (crashBox.hidden) return;
       crashBox.append(h("div", { class: "crash-box__head", html: `${IB.icon("alert")}<span>Почему игра закрылась</span>` }));
       for (const r of reasons) {
-        crashBox.append(h("div", { class: "crash-box__item" }, h("strong", { text: r.title }), h("p", { text: r.text })));
+        const fixBtn = r.fix ? h("button", { class: "btn btn--sm crash-box__fix", html: `${IB.icon("wrench")}${IB.escapeHtml(r.fix.label || "Исправить")}` }) : null;
+        if (fixBtn) fixBtn.addEventListener("click", () => applyCrashFix(currentId, r.fix, fixBtn));
+        crashBox.append(h("div", { class: "crash-box__item" }, h("div", { class: "crash-box__text" }, h("strong", { text: r.title }), h("p", { text: r.text })), fixBtn));
+      }
+    }
+
+    /** Кнопка «Исправить» у причины вылета. */
+    async function applyCrashFix(buildId, fix, btn) {
+      const build = IB.buildById(buildId);
+      if (!build) return;
+      const label = btn.innerHTML;
+      const busy = () => {
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner"></span>';
+      };
+      const done = (text) => {
+        btn.disabled = true;
+        btn.innerHTML = `${IB.icon("check")}${IB.escapeHtml(text)}`;
+      };
+      const restore = () => {
+        btn.disabled = false;
+        btn.innerHTML = label;
+      };
+      if (fix.action === "ram") {
+        busy();
+        const res = await run(() => api.builds.update(buildId, { ram_mb: fix.ram_mb }));
+        if (res) {
+          done(`Теперь ${(fix.ram_mb / 1024).toFixed(fix.ram_mb % 1024 ? 1 : 0)} ГБ`);
+          toast(`Память для «${build.name}»: ${fix.ram_mb} МБ — запустите игру снова`, "success");
+        } else restore();
+      } else if (fix.action === "modcheck") {
+        const res = await run(() => api.modcheck.run(buildId, true));
+        if (res) IB.modcheck.dialog(buildId, res, { forLaunch: false });
+      } else if (fix.action === "modpack") {
+        busy();
+        const ok = await run(async () => {
+          await api.modpack.setEnabled(buildId, true);
+          return api.modpack.sync(buildId);
+        });
+        if (ok) {
+          done("Модпак на месте");
+          toast("Моды сборки снова как на сервере — запустите игру", "success");
+        } else restore();
+      } else if (fix.action === "rollback") {
+        IB.rollback.dialog(buildId);
+      } else if (fix.action === "accounts") {
+        m.close();
+        IB.modals.accounts();
       }
     }
 

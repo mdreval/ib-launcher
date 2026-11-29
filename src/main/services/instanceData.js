@@ -9,7 +9,9 @@
  *  Экспорт     — сборка в один файл .ibpack (zip): настройки сборки + моды,
  *                конфиги, ресурспаки, шейдеры, options.txt (по желанию — миры).
  *  Импорт      — .ibpack (свой формат) и .mrpack (Modrinth): создаётся новая
- *                сборка, моды скачиваются, конфиги раскладываются.
+ *                сборка, моды скачиваются, конфиги раскладываются. Лёгкий
+ *                .ibpack (format_version 2, сборка по коду) хранит моды с
+ *                Modrinth ссылками в remote_files — они докачиваются.
  */
 
 const fs = require("fs");
@@ -333,6 +335,17 @@ function extractTo(zip, prefix, destDir) {
   return count;
 }
 
+/** Ссылка на файл в лёгком .ibpack: только Modrinth CDN и только в папки модов/паков. */
+function validRemote(f) {
+  if (!f || typeof f.path !== "string" || typeof f.url !== "string") return false;
+  const rel = f.path.replace(/\\/g, "/");
+  const parts = rel.split("/");
+  if (parts.length !== 2 || parts.includes("..") || !["mods", "resourcepacks", "shaderpacks"].includes(parts[0])) return false;
+  if (!/^[^<>:"|?*/]+\.(jar|zip)(\.disabled)?$/i.test(parts[1])) return false;
+  if (!/^https:\/\/cdn\.modrinth\.com\//.test(f.url)) return false;
+  return /^[0-9a-f]{40}$/.test(String(f.sha1 || ""));
+}
+
 /** Загрузчик и его версия из dependencies .mrpack. */
 function mrpackLoader(deps) {
   if (deps.neoforge) return { loader_type: "neoforge", loader_version: deps.neoforge };
@@ -359,10 +372,19 @@ async function importBuild(file, { onProgress } = {}) {
     if (meta.ram_mb) patch.ram_mb = meta.ram_mb;
     if (meta.jvm_args) patch.jvm_args = meta.jvm_args;
     if (Object.keys(patch).length) builds.update(build.id, patch);
-    report(50, "Распаковка файлов сборки…");
-    const count = extractTo(zip, "files/", builds.instanceDir(builds.get(build.id)));
+    const dir = builds.instanceDir(builds.get(build.id));
+    // Лёгкий .ibpack (сборка по коду): моды с Modrinth — ссылками, докачиваем.
+    const remote = Array.isArray(meta.remote_files) ? meta.remote_files.filter(validRemote) : [];
+    let done = 0;
+    for (const f of remote) {
+      report(Math.round((done / Math.max(1, remote.length)) * 80), `Скачивание ${path.basename(f.path)} (${done + 1}/${remote.length})…`);
+      await downloadFile(f.url, path.join(dir, ...f.path.split("/")), { sha1: f.sha1, expectedSize: f.size || undefined });
+      done += 1;
+    }
+    report(remote.length ? 85 : 50, "Распаковка файлов сборки…");
+    const count = extractTo(zip, "files/", dir);
     report(100, "Готово");
-    return { build: builds.get(build.id), files: count, format: "ibpack" };
+    return { build: builds.get(build.id), files: count + done, format: "ibpack" };
   }
 
   if (mr) {

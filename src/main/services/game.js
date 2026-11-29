@@ -16,7 +16,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const childProcess = require("child_process");
-const { app } = require("electron");
+const { app, utilityProcess } = require("electron");
 
 const paths = require("../paths");
 const settings = require("./settings");
@@ -32,6 +32,8 @@ const stats = require("./stats");
 const usage = require("./usage");
 const crash = require("./crash");
 const discordRpc = require("./discordRpc");
+const leaderboard = require("./leaderboard");
+const modHistory = require("./modHistory");
 const { broadcast } = require("../core/broadcast");
 const { tr } = require("../core/i18n");
 
@@ -141,7 +143,28 @@ function classify(line) {
   return "info";
 }
 
-function pushLines(buildId, text) {
+// ---------- «в мире или в меню» по журналу игры ----------
+// Время в статистике, значки и таблица лидеров считают только игру в мире:
+// загрузка и главное меню не в счёт. Сборку сервера IGROBAR дополнительно
+// подтверждает сам сервер (presence.js): игрок виден онлайн — значит, играет.
+const ENTER_WORLD = [
+  /Connecting to [^,\s]+, ?\d+/, // зашёл на сервер
+  /Starting integrated minecraft server/i, // открыл одиночный мир
+  /\[CHAT\]/, // чат бывает только в мире
+];
+const LEAVE_WORLD = [
+  /Stopping singleplayer server/i,
+  /Couldn't connect to server|Failed to connect to/i,
+  /Client disconnected with reason|Disconnected from server|Lost connection to server|Connection lost/i,
+  /\]: Stopping!$/,
+];
+
+function trackWorld(buildId, text) {
+  if (ENTER_WORLD.some((re) => re.test(text))) stats.setInWorld(buildId, true);
+  else if (LEAVE_WORLD.some((re) => re.test(text))) stats.setInWorld(buildId, false);
+}
+
+function pushLines(buildId, text, fromGame = false) {
   const s = session(buildId);
   const lines = String(text)
     .replace(/\r\n/g, "\n")
@@ -149,6 +172,7 @@ function pushLines(buildId, text) {
     .filter((l) => l.trim().length > 0)
     .map((l) => ({ text: l, level: classify(l) }));
   if (!lines.length) return;
+  if (fromGame && s.status === "running") for (const l of lines) trackWorld(buildId, l.text);
   s.lines.push(...lines);
   if (s.lines.length > MAX_LOG_LINES) s.lines.splice(0, s.lines.length - MAX_LOG_LINES);
   if (s.logStream) s.logStream.write(lines.map((l) => l.text).join("\n") + "\n");
@@ -233,8 +257,9 @@ function baseOptions(build, authenticator, extraJvm = [], extraGame = []) {
  * подключается к серверу. 1.20+ — --quickPlayMultiplayer (понимает SRV);
  * старые версии — --server/--port, туда передаём уже найденный адрес из SRV.
  */
-async function quickConnectArgs(build) {
-  if (build.kind !== "server" || !build.server_address || settings.get().auto_connect === false) return [];
+async function quickConnectArgs(build, force = false) {
+  if (build.kind !== "server" || !build.server_address) return [];
+  if (!force && settings.get().auto_connect === false) return [];
   const m = /^1\.(\d+)/.exec(build.mc_version || "");
   const minor = m ? parseInt(m[1], 10) : 99;
   if (minor >= 20) return ["--quickPlayMultiplayer", build.server_address];
@@ -282,6 +307,140 @@ function wireProgress(launcher, buildId) {
   launcher.on("patch", () => setProgress(buildId, session(buildId).progress?.percent || 0, "Установка загрузчика…"));
 }
 
+// ---------- установка файлов в фоновом процессе ----------
+//
+// minecraft-java-core проверяет и распаковывает файлы синхронно, и пока это
+// шло в главном процессе, окно лаунчера «висело» всю установку. Поэтому
+// DownloadGame() выполняется в отдельном процессе (src/main/installWorker.js),
+// а сюда приходят только события прогресса и готовый результат.
+
+const WORKER_PATH = path.join(__dirname, "..", "installWorker.js");
+const activeWorkers = new Set();
+let workerUnavailable = false;
+
+app.on("will-quit", () => {
+  for (const worker of activeWorkers) {
+    try {
+      worker.kill();
+    } catch (err) {
+      /* уже завершился */
+    }
+  }
+});
+
+/** Ошибка из фонового процесса → снова Error (или исходный объект {error}). */
+function reviveError(e) {
+  if (!e || typeof e !== "object" || !("isError" in e)) return e;
+  if (!e.isError) return e.value;
+  const err = new Error(e.message);
+  if (e.name) err.name = e.name;
+  if (e.code) err.code = e.code;
+  if (e.cause) err.cause = e.cause;
+  return err;
+}
+
+function killPidTree(pid) {
+  try {
+    if (process.platform === "win32") childProcess.execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => {});
+    else process.kill(pid, "SIGKILL");
+  } catch (err) {
+    /* уже завершился */
+  }
+}
+
+/**
+ * Выполняет DownloadGame() библиотеки в фоновом процессе. События (progress,
+ * check, extract, patch, error) пересылаются в launcher, как будто их
+ * испустила сама библиотека здесь.
+ * Возвращает { data } или { fallback: true }, если фоновый процесс
+ * недоступен (тогда установка идёт по-старому, в главном процессе).
+ */
+function downloadInWorker(launcher, token) {
+  if (workerUnavailable || !utilityProcess || typeof utilityProcess.fork !== "function") {
+    return Promise.resolve({ fallback: true });
+  }
+  return new Promise((resolve, reject) => {
+    let worker;
+    try {
+      worker = utilityProcess.fork(WORKER_PATH, [], { serviceName: "Igrobar Launcher Installer" });
+    } catch (err) {
+      workerUnavailable = true;
+      resolve({ fallback: true });
+      return;
+    }
+    activeWorkers.add(worker);
+    const pids = new Set();
+    let ready = false;
+    let settled = false;
+    const done = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      activeWorkers.delete(worker);
+      fn(value);
+    };
+
+    if (token) {
+      token.whenCancelled.then(() => {
+        if (settled) return;
+        try {
+          worker.postMessage({ type: "cancel" });
+        } catch (err) {
+          /* уже завершился */
+        }
+        // Патчер Forge/NeoForge — убиваем сами, не дожидаясь процесса установки.
+        for (const pid of pids) killPidTree(pid);
+        setTimeout(() => {
+          try {
+            worker.kill();
+          } catch (err) {
+            /* уже завершился */
+          }
+        }, 1500);
+      });
+    }
+
+    worker.on("message", (msg) => {
+      if (!msg || settled) return;
+      switch (msg.type) {
+        case "ready": {
+          ready = true;
+          // Аккаунт для загрузки файлов не нужен — токены в фоновый процесс не передаём.
+          const options = { ...launcher.options, authenticator: null };
+          worker.postMessage({ type: "run", options, cacheDir: paths.CACHE_DIR });
+          break;
+        }
+        case "event":
+          launcher.emit(msg.name, ...(msg.name === "error" ? (msg.args || []).map(reviveError) : msg.args || []));
+          break;
+        case "child":
+          if (msg.pid) pids.add(msg.pid);
+          break;
+        case "done":
+          done(resolve, { data: msg.data || undefined });
+          break;
+        case "crash":
+          done(reject, reviveError(msg.error));
+          break;
+        default:
+          break;
+      }
+    });
+
+    worker.on("exit", (code) => {
+      if (settled) return;
+      if (token && token.cancelled) {
+        done(resolve, { data: undefined });
+      } else if (!ready) {
+        // Не поднялся вовсе (например, старый Electron) — больше не пробуем.
+        workerUnavailable = true;
+        done(resolve, { fallback: true });
+      } else {
+        done(reject, new Error(`Процесс установки неожиданно завершился (код ${code})`));
+      }
+    });
+  });
+}
+
 /**
  * Обёртка над Launch из minecraft-java-core:
  *  - ошибки отдельных файлов не обрывают установку: после прохода
@@ -311,7 +470,10 @@ function makeLauncher(mode, buildId, token = null) {
         this.igrobarDownloading = true;
         let data = null;
         try {
-          data = await super.DownloadGame();
+          // Проверка/загрузка/распаковка — в фоновом процессе, чтобы окно
+          // лаунчера не замерзало. Если он не поднялся — по-старому, здесь.
+          const remote = await downloadInWorker(this, token);
+          data = remote.fallback ? await super.DownloadGame() : remote.data;
         } catch (err) {
           this.igrobarFatal = err;
         }
@@ -671,6 +833,47 @@ async function install(buildId) {
 
 // ---------- запуск ----------
 
+/**
+ * Вылет после того, как менялись моды: причина «моды менялись после
+ * последнего удачного запуска» с кнопкой «Откатить моды».
+ */
+async function rollbackReason(buildId) {
+  try {
+    const res = await modHistory.changes(buildId);
+    if (!res.available || !res.changes.length) return null;
+    const what = {
+      updated: (c) => `обновлён «${c.name}» (${c.from} → ${c.to})`,
+      added: (c) => `добавлен «${c.name}»`,
+      removed: (c) => `удалён «${c.name}»`,
+      enabled: (c) => `включён «${c.name}»`,
+      disabled: (c) => `выключен «${c.name}»`,
+    };
+    const list = res.changes.slice(0, 3).map((c) => what[c.type](c));
+    const more = res.changes.length > 3 ? ` и ещё ${res.changes.length - 3}` : "";
+    return {
+      title: "После последнего удачного запуска менялись моды",
+      text: `С тех пор ${list.join(", ")}${more}. Скорее всего, виновато последнее изменение — его можно откатить.`,
+      fix: { action: "rollback", label: "Откатить моды" },
+    };
+  } catch (err) {
+    return null;
+  }
+}
+
+/** Для кнопок «Исправить» в разборе вылета: память и кто управляет модами. */
+function crashContext(buildId) {
+  const build = builds.get(buildId);
+  if (!build) return null;
+  const capable = builds.isModpackCapable(build);
+  return {
+    build,
+    ramMb: ramFor(build).mb,
+    totalMb: settings.totalRamMb(),
+    modpackCapable: capable,
+    modpackManaged: capable && builds.modpackEnabled(build),
+  };
+}
+
 let windowHooks = { onGameStart: () => {}, onAllGamesClosed: () => {} };
 
 function setWindowHooks(hooks) {
@@ -681,7 +884,34 @@ function anyRunning() {
   return [...sessions.values()].some((s) => s.status === "running");
 }
 
-async function launch(buildId) {
+/** Запущенные сборки сервера и ник игрока в них (presence проверяет, онлайн ли он). */
+function serverSessions() {
+  const out = [];
+  for (const [buildId, s] of sessions) {
+    if (s.status !== "running" || !s.nick) continue;
+    const build = builds.get(buildId);
+    if (build && build.kind === "server") out.push({ buildId, nick: s.nick });
+  }
+  return out;
+}
+
+/** Итоги игры: сколько играли, сколько скриншотов, рекорд — в интерфейс. */
+function sessionSummary(build, summary) {
+  if (!summary || summary.ms < 60 * 1000) return; // запуск на полминуты — не сессия
+  let screenshots = 0;
+  try {
+    const dir = path.join(builds.instanceDir(build), "screenshots");
+    for (const f of fs.readdirSync(dir)) {
+      if (!/\.(png|jpe?g)$/i.test(f)) continue;
+      if (fs.statSync(path.join(dir, f)).mtimeMs >= summary.started - 1000) screenshots += 1;
+    }
+  } catch (err) {
+    /* нет папки скриншотов */
+  }
+  broadcast("game:session", { ...summary, buildName: build.name, screenshots });
+}
+
+async function launch(buildId, opts = {}) {
   let build = builds.get(buildId);
   if (!build) throw new Error("Сборка не найдена");
   const s = session(buildId);
@@ -706,7 +936,7 @@ async function launch(buildId) {
     addServerToList(build);
     await skinMod.prepare(build, auth.account, (line) => launcherLine(buildId, line));
 
-    const connectArgs = await quickConnectArgs(build);
+    const connectArgs = await quickConnectArgs(build, !!opts.connect);
     if (connectArgs.length) launcherLine(buildId, `После загрузки игра сразу подключится к ${build.server_address}`);
     const options = baseOptions(build, auth.authenticator, auth.jvmArgs, connectArgs);
     for (const note of javaEnvNotes) launcherLine(buildId, note);
@@ -736,6 +966,7 @@ async function launch(buildId) {
         setStatus(buildId, "running");
         launcherLine(buildId, "Игра запущена");
         stats.gameStarted(buildId, auth.account && auth.account.id);
+        s.nick = auth.account ? auth.account.name : null;
         usage.gameLaunched(build);
         discordRpc.playing(build);
         windowHooks.onGameStart(buildId);
@@ -743,8 +974,8 @@ async function launch(buildId) {
       };
       spawnWatchers.add(watcher);
 
-      launcher.on("data", (chunk) => pushLines(buildId, chunk));
-      launcher.on("close", (code) => {
+      launcher.on("data", (chunk) => pushLines(buildId, chunk, true));
+      launcher.on("close", async (code) => {
         if (!started) return; // процесс убит отменой до запуска игры
         const exitCode = typeof code === "number" ? code : s.exitCode;
         s.exitCode = exitCode;
@@ -755,9 +986,18 @@ async function launch(buildId) {
           s.logStream = null;
         }
         setStatus(buildId, "idle");
-        stats.gameStopped(buildId);
+        const summary = stats.gameStopped(buildId);
         const crashed = exitCode !== 0 && exitCode !== null;
-        s.crash = crashed ? crash.analyze(s.lines, exitCode) : [];
+        s.crash = crashed ? crash.analyze(s.lines, exitCode, crashContext(buildId)) : [];
+        if (crashed) {
+          const reason = await rollbackReason(buildId);
+          if (reason) s.crash.push(reason);
+        } else if (summary && summary.ms >= 60 * 1000) {
+          // игрок побывал в мире — этот набор модов рабочий, к нему можно будет откатиться
+          modHistory.markWorking(buildId).catch(() => {});
+        }
+        if (!crashed && settings.get().session_summary !== false) sessionSummary(build, summary);
+        if (summary && summary.accountId) leaderboard.submitSoon(summary.accountId);
         for (const reason of s.crash) launcherLine(buildId, `Вероятная причина: ${reason.title}. ${reason.text}`);
         broadcast("game:exited", { buildId, exitCode, crashed, reasons: s.crash });
         if (!anyRunning()) {
@@ -859,4 +1099,4 @@ function isBusy() {
   return [...sessions.values()].some((s) => s.status !== "idle");
 }
 
-module.exports = { install, cancel, launch, stop, logs, crashInfo, clearLogs, report, allStates, publicState, setWindowHooks, anyRunning, isBusy };
+module.exports = { install, cancel, launch, stop, logs, crashInfo, clearLogs, report, allStates, publicState, setWindowHooks, anyRunning, serverSessions, isBusy };

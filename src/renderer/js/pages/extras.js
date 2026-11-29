@@ -258,7 +258,20 @@
         "div",
         { class: "stack" },
         h("p", { class: "soft", text: "Сборка сохранится в один файл .ibpack: версия игры и загрузчика, моды, конфиги, ресурспаки, шейдеры и настройки игры. Его можно отправить другу — он откроет его в своём лаунчере через «Импорт»." }),
-        h("label", { class: "row", style: { gap: "10px" } }, withWorlds, h("span", { text: "Добавить одиночные миры (файл станет больше)" }))
+        h("label", { class: "row", style: { gap: "10px" } }, withWorlds, h("span", { text: "Добавить одиночные миры (файл станет больше)" })),
+        h(
+          "div",
+          { class: "export-code" },
+          h("div", {}, h("strong", { text: "Или просто код" }), h("p", { class: "soft", text: "Короткий код вроде K7F-2QX: друг вводит его в «Сборки» → «По коду». Моды с Modrinth он скачает сам. Без миров." })),
+          h("button", {
+            class: "btn",
+            html: `${IB.icon("link")}Получить код`,
+            onClick: () => {
+              m.close();
+              IB.share.create(buildId);
+            },
+          })
+        )
       ),
       footer: [h("button", { class: "btn btn--ghost", text: "Отмена", onClick: () => m.close() }), go],
     });
@@ -377,6 +390,13 @@
           tile("star", st.last_launch ? fmt.ago(st.last_launch) : "ещё не играли", "последняя игра")
         )
       );
+      // значки за часы в игре (этим аккаунтом, а без аккаунта — всего)
+      if (IB.badges) {
+        statsBox.append(
+          h("div", { class: "section-title section-title--row" }, h("span", { text: "Значки" }), h("button", { class: "btn btn--sm btn--ghost", html: `${IB.icon("trophy")}Таблица лидеров`, onClick: () => IB.modals.leaderboard() })),
+          IB.badges.shelf(mine ? mine.ms : st.total_ms)
+        );
+      }
       if (st.playing && st.playing.length) {
         const b = IB.buildById(st.playing[0]);
         statsBox.append(h("div", { class: "profile__live" }, h("span", { class: "dot dot--glow" }), `Сейчас играет: ${b ? b.name : "Minecraft"}`));

@@ -149,4 +149,9 @@ function syncInBackground(account) {
   });
 }
 
-module.exports = { baseUrl, cslRoot, enabled, currentTextures, sync, syncInBackground };
+/** Ключ этой установки лаунчера: им же защищены ник в таблице лидеров и коды сборок. */
+function playerKey() {
+  return state().key;
+}
+
+module.exports = { baseUrl, cslRoot, enabled, currentTextures, sync, syncInBackground, playerKey };

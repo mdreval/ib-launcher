@@ -29,6 +29,11 @@ const EVENTS = [
   "modpack:background",
   "import:progress",
   "usage:changed",
+  "deeplink",
+  "game:session",
+  "server:back",
+  "server:restart-soon",
+  "share:progress",
 ];
 
 function on(event, callback) {
@@ -91,7 +96,7 @@ contextBridge.exposeInMainWorld("ib", {
     remove: (id) => call("builds:remove", id),
     select: (id) => call("builds:select", id),
     install: (id) => call("builds:install", id),
-    launch: (id) => call("builds:launch", id),
+    launch: (id, opts) => call("builds:launch", id, opts || {}),
     stop: (id) => call("builds:stop", id),
     cancel: (id) => call("builds:cancel", id),
     openFolder: (id) => call("builds:open-folder", id),
@@ -162,6 +167,27 @@ contextBridge.exposeInMainWorld("ib", {
     export: (buildId, withWorlds) => call("builds:export", { buildId, withWorlds }),
     import: () => call("builds:import"),
     importPath: (file) => call("builds:import-path", file),
+    // сборка по короткому коду
+    share: (buildId) => call("share:create", buildId),
+    codeInfo: (code) => call("share:info", code),
+    installCode: (code) => call("share:install", code),
+  },
+  deeplink: {
+    take: () => call("deeplink:take"),
+  },
+  heads: {
+    get: (name) => call("heads:get", name),
+  },
+  modhistory: {
+    changes: (buildId) => call("modhistory:changes", buildId),
+    rollback: (buildId, ids) => call("modhistory:rollback", { buildId, ids }),
+  },
+  modcheck: {
+    run: (buildId, force) => call("modcheck:run", { buildId, force }),
+    fix: (buildId, fix) => call("modcheck:fix", { buildId, fix }),
+  },
+  leaderboard: {
+    top: (force) => call("leaderboard:top", force),
   },
   stats: {
     get: () => call("stats:get"),

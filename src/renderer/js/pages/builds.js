@@ -83,6 +83,8 @@
       h("button", { class: "icon-btn icon-btn--plain", title: "Моды", html: IB.icon("cube"), onClick: stop(() => IB.actions.openContent(b.id)) }),
       h("button", { class: "icon-btn icon-btn--plain", title: "Настройки сборки", html: IB.icon("gear"), onClick: stop(() => IB.modals.buildSettings(b.id)) }),
       h("button", { class: "icon-btn icon-btn--plain", title: "Папка сборки", html: IB.icon("folder"), onClick: stop(() => IB.actions.openFolder(b.id)) }),
+      // сборку сервера делиться незачем — она и так у всех одинаковая
+      b.kind !== "server" ? h("button", { class: "icon-btn icon-btn--plain", title: "Поделиться кодом", html: IB.icon("link"), disabled: !b.installed, onClick: stop(() => IB.share.create(b.id)) }) : "",
       h("button", { class: "icon-btn icon-btn--plain", title: "Экспорт сборки в файл", html: IB.icon("upload"), disabled: !b.installed, onClick: stop(() => IB.extras.exportBuild(b.id)) })
     );
     if (b.kind !== "server") {
@@ -192,6 +194,12 @@
               title: "Открыть сборку из файла .ibpack (экспорт этого лаунчера) или .mrpack (модпак Modrinth). Файл можно и просто перетащить в окно.",
               html: `${IB.icon("download")}Импорт`,
               onClick: () => IB.extras.importBuild(),
+            }),
+            h("button", {
+              class: "btn",
+              title: "Установить сборку по короткому коду, который прислал друг",
+              html: `${IB.icon("link")}По коду`,
+              onClick: () => IB.share.install(),
             }),
             h("button", { class: "btn btn--primary", html: `${IB.icon("plus")}Создать сборку`, onClick: () => IB.modals.newBuild() })
           )

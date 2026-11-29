@@ -36,6 +36,26 @@
  *          top: [{ mc, loader, igrobar, count }], top_total — топ-5 версий игры за 30 дней
  *        }
  *   Хранится только случайный номер установки, версия и система — без ников и IP.
+ *
+ * Таблица лидеров (D1, таблица playtime создаётся сама):
+ *   PUT    /api/playtime/<ник>  — { "minutes": 1234 }, Authorization: Bearer <ключ игрока>
+ *          (тот же ключ, что у скина: ник принадлежит первому, кто его занял).
+ *          Время не уменьшается, а прибавка не больше, чем прошло времени с прошлой
+ *          отправки (+5 минут) — накрутить нельзя. Первая отправка — не больше 500 часов.
+ *   DELETE /api/playtime/<ник>  — убрать из таблицы (владелец или админ)
+ *   GET    /api/playtime/top    — { players: [{ name, minutes }], total } — первые 50
+ *
+ * Сборки по коду (KV, записи сами удаляются через 30 дней):
+ *   POST /api/pack              — тело: zip (лёгкий .ibpack, до 20 МБ);
+ *                                 X-Pack-Info: base64(JSON { name, mc_version, loader_type, loader_version, mods })
+ *                                 Authorization: Bearer <ключ игрока>; не больше 10 загрузок в час с одного адреса.
+ *                                 Ответ: { code: "K7F2QX", expires }
+ *   GET  /api/pack/<КОД>        — сам архив
+ *   GET  /api/pack/<КОД>/info   — что за сборка (имя, версия, загрузчик, размер)
+ *
+ * Ссылки для Discord/Telegram (там не кликаются ссылки igrobar://):
+ *   GET /join        — страница «Зайти на IGROBAR»: открывает лаунчер ссылкой igrobar://join
+ *   GET /p/<КОД>     — страница сборки по коду: открывает igrobar://pack/<КОД>
  */
 
 const NAME_RE = /^[A-Za-z0-9_]{1,16}$/;
@@ -361,6 +381,253 @@ async function handleUsage(env, request, path) {
   return fail(404, "Not found");
 }
 
+
+// ---------- таблица лидеров ----------
+
+const FIRST_SUBMIT_MAX_MIN = 500 * 60; // первая отправка — не больше 500 часов
+const MAX_MINUTES = 10_000_000;
+let playtimeSchemaReady = false;
+
+async function ensurePlaytimeSchema(env) {
+  if (playtimeSchemaReady) return;
+  await env.DB.batch([
+    env.DB.prepare(
+      "CREATE TABLE IF NOT EXISTS playtime (name_lower TEXT PRIMARY KEY, name TEXT NOT NULL, minutes INTEGER NOT NULL, updated INTEGER NOT NULL, created INTEGER NOT NULL)"
+    ),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS playtime_minutes ON playtime (minutes)"),
+  ]);
+  playtimeSchemaReady = true;
+}
+
+async function handlePlaytimePut(env, request, name) {
+  const access = await checkOwner(env, name, bearer(request));
+  if (!access.ok) return fail(403, "Этот ник уже занят другим игроком (нет ключа владельца)");
+  let body;
+  try {
+    body = await request.json();
+  } catch (err) {
+    return fail(400, "Тело запроса должно быть JSON");
+  }
+  const minutes = Math.floor(Number(body.minutes));
+  if (!Number.isFinite(minutes) || minutes < 0 || minutes > MAX_MINUTES) return fail(400, "Неверное время");
+  if (access.claim) await env.SKINS.put(ownerKey(name), access.keyHash);
+  const now = Date.now();
+  const row = await env.DB.prepare("SELECT minutes, updated FROM playtime WHERE name_lower = ?1").bind(lower(name)).first();
+  let value;
+  if (row) {
+    const allowed = row.minutes + Math.ceil((now - row.updated) / 60000) + 5;
+    value = Math.max(row.minutes, Math.min(minutes, allowed));
+  } else {
+    value = Math.min(minutes, FIRST_SUBMIT_MAX_MIN);
+  }
+  await env.DB.prepare(
+    "INSERT INTO playtime (name_lower, name, minutes, updated, created) VALUES (?1, ?2, ?3, ?4, ?4) " +
+      "ON CONFLICT(name_lower) DO UPDATE SET name = excluded.name, minutes = excluded.minutes, updated = excluded.updated"
+  )
+    .bind(lower(name), name, value, now)
+    .run();
+  return json({ ok: true, minutes: value }, 200, { "Cache-Control": "no-store" });
+}
+
+async function handlePlaytimeDelete(env, request, name) {
+  const access = await checkOwner(env, name, bearer(request));
+  if (!access.ok || access.claim) return fail(403, "Нет доступа");
+  await env.DB.prepare("DELETE FROM playtime WHERE name_lower = ?1").bind(lower(name)).run();
+  return json({ ok: true }, 200, { "Cache-Control": "no-store" });
+}
+
+async function handlePlaytimeTop(env) {
+  const { results } = await env.DB.prepare("SELECT name, minutes FROM playtime WHERE minutes > 0 ORDER BY minutes DESC, updated ASC LIMIT 50").all();
+  const total = await env.DB.prepare("SELECT COUNT(*) AS c FROM playtime WHERE minutes > 0").first();
+  return json(
+    { players: (results || []).map((r) => ({ name: r.name, minutes: r.minutes })), total: (total && total.c) || 0, updated: Date.now() },
+    200,
+    { "Cache-Control": "public, max-age=60" }
+  );
+}
+
+async function handlePlaytime(env, request, path) {
+  if (!env.DB) return fail(503, "Не подключена база: добавьте D1 binding с именем DB");
+  if (!env.SKINS) return fail(500, "Не подключено хранилище: добавьте KV binding с именем SKINS");
+  await ensurePlaytimeSchema(env);
+  if (path === "/api/playtime/top" && request.method === "GET") return handlePlaytimeTop(env);
+  const m = /^\/api\/playtime\/([^/]+)$/.exec(path);
+  if (!m || !NAME_RE.test(m[1])) return fail(400, "Неверный ник");
+  if (request.method === "PUT") return handlePlaytimePut(env, request, m[1]);
+  if (request.method === "DELETE") return handlePlaytimeDelete(env, request, m[1]);
+  return fail(404, "Not found");
+}
+
+// ---------- сборки по коду ----------
+
+const CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"; // без 0/O, 1/I/L — их легко перепутать
+const PACK_CODE_RE = /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/;
+const PACK_MAX_BYTES = 20 * 1024 * 1024 + 64 * 1024;
+const PACK_TTL_S = 30 * 24 * 60 * 60;
+const PACK_UPLOADS_PER_HOUR = 10;
+const packKey = (code) => `pack:${code}`;
+const LOADER_TYPES = ["vanilla", "fabric", "forge", "neoforge", "quilt"];
+let packSchemaReady = false;
+
+function randomCode() {
+  const bytes = crypto.getRandomValues(new Uint8Array(6));
+  return [...bytes].map((b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("");
+}
+
+function cleanPackInfo(header) {
+  let raw = {};
+  try {
+    raw = JSON.parse(new TextDecoder().decode(base64ToBytes(header || "")));
+  } catch (err) {
+    raw = {};
+  }
+  const str = (v, max, re) => {
+    const s = String(v == null ? "" : v).slice(0, max);
+    return re && !re.test(s) ? null : s;
+  };
+  return {
+    name: str(raw.name, 60) || "Сборка",
+    mc_version: str(raw.mc_version, 24, /^[0-9A-Za-z.\-_]+$/),
+    loader_type: LOADER_TYPES.includes(raw.loader_type) ? raw.loader_type : "vanilla",
+    loader_version: str(raw.loader_version, 40, /^[0-9A-Za-z.\-_+]*$/),
+    mods: Math.max(0, Math.min(100000, Math.floor(Number(raw.mods) || 0))),
+  };
+}
+
+async function packRateLimited(env, request) {
+  if (!env.DB) return false;
+  if (!packSchemaReady) {
+    await env.DB.batch([
+      env.DB.prepare("CREATE TABLE IF NOT EXISTS pack_uploads (who TEXT NOT NULL, ts INTEGER NOT NULL)"),
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS pack_uploads_who ON pack_uploads (who, ts)"),
+    ]);
+    packSchemaReady = true;
+  }
+  const who = await sha256Hex(`ip:${request.headers.get("CF-Connecting-IP") || "?"}`);
+  const hourAgo = Date.now() - 60 * 60 * 1000;
+  const row = await env.DB.prepare("SELECT COUNT(*) AS c FROM pack_uploads WHERE who = ?1 AND ts >= ?2").bind(who, hourAgo).first();
+  if (row && row.c >= PACK_UPLOADS_PER_HOUR) return true;
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO pack_uploads (who, ts) VALUES (?1, ?2)").bind(who, Date.now()),
+    env.DB.prepare("DELETE FROM pack_uploads WHERE ts < ?1").bind(Date.now() - 24 * 60 * 60 * 1000),
+  ]);
+  return false;
+}
+
+async function handlePackUpload(env, request) {
+  const key = bearer(request);
+  if (!key || key.length < MIN_PLAYER_KEY) return fail(403, "Нужен ключ лаунчера");
+  const length = Number(request.headers.get("Content-Length") || 0);
+  if (length > PACK_MAX_BYTES) return fail(413, "Сборка больше 20 МБ — отправьте файл .ibpack");
+  if (await packRateLimited(env, request)) return fail(429, "Слишком много сборок за час — попробуйте позже");
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  if (bytes.length > PACK_MAX_BYTES) return fail(413, "Сборка больше 20 МБ — отправьте файл .ibpack");
+  if (bytes.length < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) return fail(400, "Это не архив сборки");
+  const info = cleanPackInfo(request.headers.get("X-Pack-Info"));
+  let code = null;
+  for (let i = 0; i < 6 && !code; i += 1) {
+    const candidate = randomCode();
+    if (!(await env.SKINS.get(packKey(candidate), "arrayBuffer"))) code = candidate;
+  }
+  if (!code) return fail(503, "Не удалось выдать код — попробуйте ещё раз");
+  const created = Date.now();
+  const expires = created + PACK_TTL_S * 1000;
+  await env.SKINS.put(packKey(code), bytes, { expirationTtl: PACK_TTL_S, metadata: { ...info, size: bytes.length, created, expires } });
+  return json({ ok: true, code, expires }, 200, { "Cache-Control": "no-store" });
+}
+
+async function packWithMeta(env, code, type) {
+  return env.SKINS.getWithMetadata(packKey(code), type);
+}
+
+async function handlePack(env, request, path) {
+  if (!env.SKINS) return fail(500, "Не подключено хранилище: добавьте KV binding с именем SKINS");
+  if (path === "/api/pack" && request.method === "POST") return handlePackUpload(env, request);
+  let m;
+  if (request.method === "GET" && (m = /^\/api\/pack\/([0-9A-Za-z]{6})(\/info)?$/.exec(path))) {
+    const code = m[1].toUpperCase();
+    if (!PACK_CODE_RE.test(code)) return fail(404, "Not found");
+    const { value, metadata } = await packWithMeta(env, code, m[2] ? "stream" : "arrayBuffer");
+    if (!value) return fail(404, "Сборки с таким кодом нет");
+    if (m[2]) {
+      if (value.cancel) value.cancel();
+      return json(metadata || {}, 200, { "Cache-Control": "public, max-age=60" });
+    }
+    return new Response(value, {
+      headers: { "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${code}.ibpack"`, "Cache-Control": "public, max-age=300", ...CORS },
+    });
+  }
+  return fail(404, "Not found");
+}
+
+// ---------- страницы-ссылки для Discord и Telegram ----------
+
+const RELEASES_URL = "https://github.com/mdreval/ib-launcher/releases/latest";
+
+function escapeHtml(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+function linkPage({ title, text, deepLink, button }) {
+  const t = escapeHtml(title);
+  const d = escapeHtml(text);
+  const link = escapeHtml(deepLink);
+  const html = `<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${t}</title>
+<meta property="og:title" content="${t}"><meta property="og:description" content="${d}"><meta property="og:site_name" content="Igrobar Launcher">
+<meta name="theme-color" content="#e2262c">
+<style>
+  :root{color-scheme:dark}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0f0e;color:#e9f1ee;font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  main{max-width:440px;padding:32px 28px;text-align:center}
+  .logo{font-weight:900;letter-spacing:.08em;font-size:28px;color:#e2262c}
+  h1{font-size:22px;margin:14px 0 6px}
+  p{color:#a9b8b2;margin:0 0 22px}
+  a.btn{display:block;padding:13px 18px;border-radius:12px;text-decoration:none;font-weight:700;margin-top:10px}
+  .primary{background:#e2262c;color:#fff}
+  .ghost{background:#18201e;color:#e9f1ee;border:1px solid #26302d}
+  small{display:block;margin-top:18px;color:#6f7f79}
+</style></head>
+<body><main>
+  <div class="logo">IGROBAR</div>
+  <h1>${t}</h1>
+  <p>${d}</p>
+  <a class="btn primary" href="${link}">${escapeHtml(button)}</a>
+  <a class="btn ghost" href="${RELEASES_URL}">Скачать Igrobar Launcher</a>
+  <small>Если ничего не открылось — установите лаунчер и нажмите кнопку ещё раз.</small>
+</main>
+<script>setTimeout(function(){location.href=${JSON.stringify(deepLink)}},300)</script>
+</body></html>`;
+  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=300" } });
+}
+
+async function handleLinkPage(env, path) {
+  if (path === "/join" || path === "/join/") {
+    return linkPage({ title: "Зайти на IGROBAR", text: "Igrobar Launcher откроется, поставит всё нужное и сразу зайдёт на сервер.", deepLink: "igrobar://join", button: "Открыть лаунчер и зайти" });
+  }
+  const m = /^\/p\/([0-9A-Za-z-]{6,7})\/?$/.exec(path);
+  if (m) {
+    const code = m[1].replace(/-/g, "").toUpperCase();
+    if (!PACK_CODE_RE.test(code)) return fail(404, "Not found");
+    let meta = null;
+    if (env.SKINS) {
+      const { value, metadata } = await env.SKINS.getWithMetadata(packKey(code), "stream");
+      if (value && value.cancel) value.cancel();
+      meta = value ? metadata || {} : null;
+    }
+    if (!meta) return linkPage({ title: "Сборка не найдена", text: `Кода ${code} нет — возможно, он устарел (коды живут 30 дней).`, deepLink: "igrobar://", button: "Открыть лаунчер" });
+    const loader = meta.loader_type && meta.loader_type !== "vanilla" ? `${meta.loader_type} · ` : "";
+    return linkPage({
+      title: `Сборка «${meta.name || "Сборка"}»`,
+      text: `${loader}Minecraft ${meta.mc_version || "?"}${meta.mods ? ` · модов: ${meta.mods}` : ""}. Код: ${code.slice(0, 3)}-${code.slice(3)}`,
+      deepLink: `igrobar://pack/${code}`,
+      button: "Установить в Igrobar Launcher",
+    });
+  }
+  return null;
+}
+
 // ---------- маршруты ----------
 
 export default {
@@ -373,6 +640,12 @@ export default {
 
     try {
       if (path.startsWith("/api/usage/")) return await handleUsage(env, request, path);
+      if (path.startsWith("/api/playtime/")) return await handlePlaytime(env, request, path);
+      if (path === "/api/pack" || path.startsWith("/api/pack/")) return await handlePack(env, request, path);
+      if (request.method === "GET" && (path.startsWith("/join") || path.startsWith("/p/"))) {
+        const page = await handleLinkPage(env, path);
+        if (page) return page;
+      }
       if (!env.SKINS) return fail(500, "Не подключено хранилище: добавьте KV binding с именем SKINS");
 
       if (request.method === "GET") {

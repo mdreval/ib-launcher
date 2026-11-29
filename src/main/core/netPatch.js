@@ -82,6 +82,7 @@ function install() {
   if (globalThis.__igrobarFetchPatched || typeof globalThis.fetch !== "function") return;
   globalThis.__igrobarFetchPatched = true;
   const original = globalThis.fetch.bind(globalThis);
+  globalThis.__igrobarRawFetch = original; // для быстрых попыток без повторов (core/fastCheck.js)
 
   globalThis.fetch = async function igrobarFetch(input, init) {
     const isPlainUrl = typeof input === "string" || input instanceof URL;

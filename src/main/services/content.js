@@ -15,6 +15,7 @@ const paths = require("../paths");
 const builds = require("./builds");
 const modpack = require("./modpack");
 const modrinth = require("./modrinth");
+const modHistory = require("./modHistory");
 const { downloadFile } = require("../core/http");
 const { readJson, writeJson } = require("../core/jsonFile");
 
@@ -502,11 +503,11 @@ function setEnabled(buildId, kind, file, enabled) {
   return true;
 }
 
-function remove(buildId, kind, file) {
+async function remove(buildId, kind, file) {
   const build = requireBuild(buildId);
   const { enabledPath, disabledPath } = resolveFile(build, kind, file);
-  fs.rmSync(enabledPath, { force: true });
-  fs.rmSync(disabledPath, { force: true });
+  await removeOld(enabledPath, build, kind);
+  await removeOld(disabledPath, build, kind);
   return true;
 }
 
@@ -543,10 +544,15 @@ function primaryFile(version) {
   return (version.files || []).find((f) => f.primary) || (version.files || [])[0] || null;
 }
 
-/** Удаляет файл; если его держит запущенная игра — понятная ошибка. */
-function removeOld(full) {
+/**
+ * Удаляет файл; если его держит запущенная игра — понятная ошибка.
+ * Моды не стираются, а убираются в копии сборки — их можно откатить
+ * (services/modHistory.js).
+ */
+async function removeOld(full, build = null, kind = null) {
   try {
-    fs.rmSync(full, { force: true });
+    if (build && kind === "mods") await modHistory.discard(build, full);
+    else fs.rmSync(full, { force: true });
   } catch (err) {
     throw new Error(`Не удалось убрать старую версию ${path.basename(full)} — файл занят. Закройте игру и попробуйте ещё раз`);
   }
@@ -580,7 +586,7 @@ async function removeOtherFilesOfProject(build, kind, projectId, keepFile) {
     const version = cachedVersion(local.sha1);
     const sameProject = version && version.project_id === projectId;
     const sameMod = kind === "mods" && keepModId && local.meta && local.meta.modId === keepModId;
-    if (sameProject || sameMod) removeOld(full);
+    if (sameProject || sameMod) await removeOld(full, build, kind);
   }
 }
 
@@ -643,7 +649,7 @@ async function updateFile(buildId, kind, file) {
   const next = latest[sha1];
   if (!next) throw new Error("Обновление не найдено");
   const newName = await installVersionFile(build, kind, next, { keepDisabled: full === disabledPath });
-  if (path.basename(baseName(full)) !== newName) removeOld(full); // старая версия не остаётся рядом с новой
+  if (path.basename(baseName(full)) !== newName) await removeOld(full, build, kind); // старая версия не остаётся рядом с новой
   return newName;
 }
 
@@ -682,8 +688,8 @@ async function fix(buildId, kind, file) {
       done.push(await installVersionFile(build, kind, version, { keepDisabled: !item.enabled }));
       const { enabledPath, disabledPath } = resolveFile(build, kind, item.file);
       if (!done.includes(item.file)) {
-        fs.rmSync(enabledPath, { force: true });
-        fs.rmSync(disabledPath, { force: true });
+        await removeOld(enabledPath, build, kind);
+        await removeOld(disabledPath, build, kind);
       }
     }
   }

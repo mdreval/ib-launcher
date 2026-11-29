@@ -27,6 +27,12 @@ const stats = require("./services/stats");
 const music = require("./services/music");
 const discordRpc = require("./services/discordRpc");
 const content = require("./services/content");
+const deeplink = require("./services/deeplink");
+const heads = require("./services/heads");
+const modcheck = require("./services/modcheck");
+const modHistory = require("./services/modHistory");
+const leaderboard = require("./services/leaderboard");
+const sharecode = require("./services/sharecode");
 const serverStatus = require("./core/serverStatus");
 const skinCatalog = require("./skinCatalog");
 const appearance = require("./services/appearance");
@@ -141,8 +147,14 @@ function register() {
   handle("settings:get", () => settingsView());
   handle("settings:update", (patch) => {
     if (patch && "game_dir" in patch && game.isBusy()) throw new Error("Сначала закройте игру");
+    const wasLeaderboard = settings.get().leaderboard !== false;
     settings.update(patch || {});
     if (patch && "discord_rpc" in patch) discordRpc.refresh();
+    if (patch && "leaderboard" in patch) {
+      const now = settings.get().leaderboard !== false;
+      if (wasLeaderboard && !now) leaderboard.removeAll().catch(() => {});
+      if (!wasLeaderboard && now) leaderboard.syncAll().catch(() => {});
+    }
     notifyBuilds();
     return settingsView();
   });
@@ -303,9 +315,9 @@ function register() {
     notifyBuilds();
     return buildView(build);
   });
-  handle("builds:launch", async (id) => {
+  handle("builds:launch", async (id, opts) => {
     rememberBuild(id);
-    const state = await game.launch(id);
+    const state = await game.launch(id, { connect: !!(opts && opts.connect) });
     notifyBuilds();
     return state;
   });
@@ -472,6 +484,39 @@ function register() {
     return importFrom(res.filePaths[0]);
   });
   handle("builds:import-path", (file) => importFrom(file));
+
+  // ----- сборка по коду -----
+  handle("share:create", (buildId) => sharecode.create(buildId, { onProgress: (percent, text) => broadcast("share:progress", { buildId, percent, text }) }));
+  handle("share:info", (code) => sharecode.info(code));
+  handle("share:install", async (code) => {
+    const res = await sharecode.install(code, { onProgress: (percent, text) => broadcast("import:progress", { percent, text }) });
+    notifyBuilds();
+    return res;
+  });
+
+  // ----- ссылки igrobar:// -----
+  handle("deeplink:take", () => deeplink.take());
+
+  // ----- лица игроков (скин из лаунчера / Ely.by / Microsoft) -----
+  handle("heads:get", (name) => heads.get(name));
+
+  // ----- проверка модов -----
+  handle("modcheck:run", ({ buildId, force }) => modcheck.check(buildId, { force: !!force }));
+  handle("modcheck:fix", ({ buildId, fix }) => {
+    if (game.publicState(buildId).status !== "idle") throw new Error("Сначала закройте игру в этой сборке");
+    return modcheck.applyFix(buildId, fix);
+  });
+
+  // ----- откат модов до последнего рабочего запуска -----
+  handle("modhistory:changes", (buildId) => modHistory.changes(buildId));
+  handle("modhistory:rollback", async ({ buildId, ids }) => {
+    if (game.publicState(buildId).status !== "idle") throw new Error("Сначала закройте игру в этой сборке");
+    return modHistory.rollback(buildId, Array.isArray(ids) ? ids : null);
+  });
+
+  // ----- таблица лидеров -----
+  handle("leaderboard:top", (force) => leaderboard.top(!!force));
+  leaderboard.start();
 
   // ----- профиль и статистика -----
   handle("stats:get", () => stats.get());

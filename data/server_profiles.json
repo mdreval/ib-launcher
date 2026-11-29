@@ -1,6 +1,6 @@
 {
-  "_help": "Главный файл настроек лаунчера. launcher_version — версия самого лаунчера (при отправке на GitHub с новой версией соберётся и выйдет обновление). servers — параметры сервера: версия Minecraft, загрузчик, адрес. Изменения servers применяются у игроков сразу, без нового релиза. server_address — адрес, который попадёт в «Сетевую игру»; status_address — адреса для проверки онлайна на главной (через запятую, берётся первый ответивший). dynmap_url, create_map_url и mtr_map_url — карты на вкладке «Карта сервера» (обычная, карта Create и карта МТР). news_telegram — Telegram-каналы для новостей на главной; discord — приглашение на Discord-сервер; discord_client_id — Application ID приложения Discord для статуса «Играет на IGROBAR» (пусто — статус выключен).",
-  "launcher_version": "2.1.4",
+  "_help": "Главный файл настроек лаунчера. launcher_version — версия самого лаунчера (при отправке на GitHub с новой версией соберётся и выйдет обновление). servers — параметры сервера: версия Minecraft, загрузчик, адрес. Изменения servers применяются у игроков сразу, без нового релиза. server_address — адрес, который попадёт в «Сетевую игру»; status_address — адреса для проверки онлайна на главной (через запятую, берётся первый ответивший). dynmap_url, create_map_url и mtr_map_url — карты на вкладке «Карта сервера» (обычная, карта Create и карта МТР). news_telegram — Telegram-каналы для новостей на главной; discord — приглашение на Discord-сервер; discord_client_id — Application ID приложения Discord для статуса «Играет на IGROBAR» (пусто — статус выключен). restart_time — время ежедневного рестарта сервера, например \"05:00\" (можно несколько через запятую: \"05:00, 17:00\"); restart_timezone — часовой пояс этого времени, например \"Europe/Moscow\" или \"Europe/Berlin\". Пустое restart_time — отсчёт до рестарта не показывается.",
+  "launcher_version": "2.1.5",
   "servers": [
     {
       "id": "igrobar",
@@ -16,6 +16,8 @@
       "create_map_url": "http://d11.joinserver.xyz:25850/",
       "mtr_map_url": "http://d11.joinserver.xyz:25986/",
       "server_address": "igrobar.aboba.host",
+      "restart_time": "22:06",
+      "restart_timezone": "Europe/Berlin",
       "status_address": "igrobar.aboba.host, igrobar2.aboba.host, d11.joinserver.xyz:25970, 135.181.237.56:25970",
       "telegram": "https://t.me/IGROBAR",
       "description": "Сборка сервера IGROBAR. Версия NeoForge закреплена под сервер, модпак подтягивается с GitHub автоматически.",

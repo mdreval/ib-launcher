@@ -22,15 +22,28 @@
 
   // ================= правая панель: новости и онлайн =================
 
-  /** Голова игрока из скина Ely.by (лицо + слой шляпы). */
-  function headEl(name, size = 28) {
-    const url = `https://skinsystem.ely.by/skins/${encodeURIComponent(name)}.png`;
-    const el = h("span", { class: "head", style: { width: `${size}px`, height: `${size}px` } });
+  // Лицо игрока (лицо + слой шляпы) из его скина. Скин ищет лаунчер
+  // (services/heads.js): выбранный в Igrobar Launcher → Ely.by → Microsoft;
+  // пока ищет или не нашёл — Стив.
+  const DEFAULT_SKIN = "../../assets/skins/default.png";
+  const headCache = new Map(); // ник (lower) -> Promise<dataUrl|null>
+
+  function paintHead(el, url, size) {
     el.style.backgroundImage = `url("${url}"), url("${url}")`;
     el.style.backgroundSize = `${size * 8}px auto, ${size * 8}px auto`;
     el.style.backgroundPosition = `-${size * 5}px -${size}px, -${size}px -${size}px`;
+  }
+
+  function headEl(name, size = 28) {
+    const el = h("span", { class: "head", style: { width: `${size}px`, height: `${size}px` } });
+    paintHead(el, DEFAULT_SKIN, size);
+    const key = String(name || "").toLowerCase();
+    if (!headCache.has(key)) headCache.set(key, api.heads.get(name).catch(() => null));
+    headCache.get(key).then((url) => url && paintHead(el, url, size));
     return el;
   }
+  // свой скин сменился — заново спросить лица
+  api.on("skins:changed", () => headCache.clear());
   IB.headEl = headEl;
 
   let newsCache = null;
@@ -397,6 +410,40 @@
       }
 
       let statusLine = null;
+      let restartLine = null;
+      let restartServer = null;
+
+      /** «Рестарт через 2 ч 14 мин» — по restart_time из server_profiles.json. */
+      function renderRestart() {
+        if (!restartLine || !restartServer) return;
+        const R = window.IB_RESTART;
+        const next = R && R.nextRestart(restartServer.restart_time, restartServer.restart_timezone);
+        if (!next) {
+          restartLine.hidden = true;
+          return;
+        }
+        restartLine.hidden = false;
+        restartLine.textContent = "";
+        const now = Date.now();
+        const last = R.lastRestart(restartServer.restart_time, restartServer.restart_timezone, now);
+        const st = S.serverStatus;
+        const left = next - now;
+        const min = Math.max(1, Math.ceil(left / 60000));
+        const hh = Math.floor(min / 60);
+        const mm = min % 60;
+        const at = new Date(next).toLocaleTimeString(IB.i18n ? IB.i18n.locale() : "ru-RU", { hour: "2-digit", minute: "2-digit" });
+        let color = "var(--text-muted)";
+        let text = `Рестарт через ${hh ? `${hh} ч ${mm} мин` : `${mm} мин`} (в ${at})`;
+        if (st && !st.online && last && now - last < 20 * 60000) {
+          color = "var(--warning)";
+          text = "Сервер перезапускается — скоро вернётся";
+        } else if (left <= 10 * 60000) {
+          color = "var(--warning)";
+          text = `Рестарт через ${mm} мин — успейте сохраниться`;
+        }
+        restartLine.append(h("span", { class: "dot", style: { background: color } }), IB.iconEl("clock"), h("span", { text }));
+      }
+
       function renderStatusLine() {
         if (!statusLine) return;
         const st = S.serverStatus;
@@ -421,6 +468,8 @@
           ? h("div", { class: "server-card__line" }, h("span", { class: "dot" }), "Модпак обновляется с GitHub автоматически")
           : h("div", { class: "server-card__line" }, h("span", { class: "dot", style: { background: "var(--text-muted)" } }), "Автообновление модпака выключено");
         if (server && server.server_address) statusLine = h("div", { class: "server-card__line" });
+        restartServer = server && server.restart_time ? server : null;
+        restartLine = restartServer ? h("div", { class: "server-card__line server-card__restart" }) : null;
         const autoConnect = IB.switchEl({
           checked: !S.settings || S.settings.auto_connect !== false,
           label: "Сразу на сервер",
@@ -434,14 +483,21 @@
           h(
             "div",
             { class: "server-card" },
-            h("div", { class: "server-card__title" }, h("img", { src: "../../assets/ui/nav-home.png", alt: "" }), `Сервер ${server ? server.name : "IGROBAR"}`),
+            h("div", { class: "server-card__title" }, h("img", { src: IB.buildIcon(server || { kind: "server" }), alt: "" }), `Сервер ${server ? server.name : "IGROBAR"}`),
             statusLine,
+            restartLine,
             modpackLine,
             h("div", { class: "server-card__line server-card__switch", title: autoConnect.title }, autoConnect, h("span", { text: "Сразу на сервер" })),
-            h("div", { class: "row", style: { gap: "8px" } }, h("button", { class: "btn btn--sm", html: `${IB.icon("map")}Карта сервера`, onClick: () => IB.go("map") }))
+            h(
+              "div",
+              { class: "row", style: { gap: "8px" } },
+              h("button", { class: "btn btn--sm", html: `${IB.icon("map")}Карта сервера`, onClick: () => IB.go("map") }),
+              h("button", { class: "btn btn--sm", html: `${IB.icon("trophy")}Лидеры`, title: "Кто больше всех наиграл через лаунчер", onClick: () => IB.modals.leaderboard() })
+            )
           )
         );
         renderStatusLine();
+        renderRestart();
       }
 
       function renderBar() {
@@ -492,9 +548,11 @@
       renderSkin();
       renderServer();
       renderBar();
+      const restartTimer = setInterval(renderRestart, 30 * 1000);
 
       return {
         cleanup() {
+          clearInterval(restartTimer);
           resize.disconnect();
           side.destroy();
           mini.destroy();
@@ -508,6 +566,7 @@
           if (kind === "game" && detail && detail.buildId === S.selected) renderBar();
           if (kind === "server") {
             renderStatusLine();
+            renderRestart();
             side.renderOnline();
           }
           if (kind === "settings") side.renderOnline();

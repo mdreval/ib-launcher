@@ -36,7 +36,7 @@
   IB.serverBuild = () => S.builds.find((b) => b.kind === "server") || null;
 
   IB.buildIcon = (build) => {
-    if (build && build.kind === "server") return "../../assets/ui/nav-home.png";
+    if (build && build.kind === "server") return "../../assets/ui/igrobar-server.png"; // иконка сервера IGROBAR
     return "../../assets/ui/nav-home.png";
   };
 
@@ -256,7 +256,8 @@
 
   // ---------- действия ----------
   IB.actions = {
-    async play(buildId) {
+    /** opts.connect — сразу зайти на сервер (ссылка igrobar://join), даже если «Сразу на сервер» выключено. */
+    async play(buildId, opts = {}) {
       const build = IB.buildById(buildId);
       if (!build) return;
       if (!build.installed) return IB.actions.install(buildId);
@@ -265,8 +266,10 @@
         IB.modals.accounts();
         return;
       }
+      // Свои сборки: сначала проверяем моды (сборку сервера IGROBAR — нет).
+      if (IB.modcheck && !(await IB.modcheck.beforeLaunch(buildId))) return;
       S.lastLogBuild = buildId;
-      await run(() => api.builds.launch(buildId), {
+      await run(() => api.builds.launch(buildId, { connect: !!opts.connect }), {
         onError: (err) => {
           if (err.code === "REAUTH" || err.code === "NO_ACCOUNT") IB.modals.accounts();
           toast(err.message, "error");
@@ -583,6 +586,8 @@
       IB.effects.applyMusic();
     }
     IB.go("home");
+    // Ссылки igrobar://, по которым открыли лаунчер (и все следующие).
+    if (IB.deeplinks) IB.deeplinks.start();
     if (S.settings && S.settings.check_launcher_updates) {
       setTimeout(() => api.updates.check().catch(() => {}), 4000);
     }

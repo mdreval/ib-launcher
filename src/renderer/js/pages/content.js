@@ -59,6 +59,7 @@
   IB.pages.content = {
     mount(host, params = {}) {
       if (params.buildId) view.buildId = params.buildId;
+      if (params.kind) view.kind = params.kind; // например, «screenshots» из итогов игры
       if (!view.buildId || !IB.buildById(view.buildId)) view.buildId = S.selected;
 
       const page = h("section", { class: "page content-page" });
@@ -206,7 +207,22 @@
         toolbar.append(h("div", { class: "search" }, IB.iconEl("search"), search), h("span", { class: "grow" }));
         const b = build();
         if (view.kind === "mods" && b && b.modpack_capable) toolbar.append(githubSwitch(b));
+        // «Откат»: моды менялись после последнего удачного запуска — можно вернуть как было
+        const rollbackBtn = h("button", { class: "btn", hidden: true, title: "Вернуть моды как при последнем удачном запуске", html: `${IB.icon("history")}Откат` });
+        rollbackBtn.addEventListener("click", () => IB.rollback.dialog(view.buildId));
+        if (view.kind === "mods") {
+          const forBuild = view.buildId;
+          api.modhistory
+            .changes(forBuild)
+            .then((r) => {
+              if (forBuild !== view.buildId || !r || !r.available || !r.changes.length) return;
+              rollbackBtn.innerHTML = `${IB.icon("history")}Откат (${r.changes.length})`;
+              rollbackBtn.hidden = false;
+            })
+            .catch(() => {});
+        }
         toolbar.append(
+          rollbackBtn,
           updateAll,
           h("button", {
             class: "btn",
