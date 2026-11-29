@@ -1,0 +1,74 @@
+IGROBAR Launcher — Лицензия / License
+
+Copyright © 2026 IGROBAR (mdreval). Все права защищены. All rights reserved.
+
+────────────────────────────────────────────────────────────────────────
+
+РУССКИЙ
+
+1. Исходный код, оформление, логотипы, иконки, тексты и другие материалы
+   IGROBAR Launcher (далее — «Программа») принадлежат правообладателю
+   IGROBAR (mdreval) и охраняются законодательством об авторском праве.
+
+2. Разрешено:
+   — скачивать готовые сборки Программы из официальных релизов
+     (https://github.com/mdreval/ib-launcher/releases) и пользоваться ими
+     для игры — на сервере IGROBAR и в своих сборках Minecraft;
+   — просматривать исходный код на GitHub для ознакомления.
+
+3. Без письменного разрешения правообладателя запрещено:
+   — копировать исходный код Программы целиком или частями;
+   — изменять его и выпускать свои версии, форки, переделки и «свои лаунчеры»
+     на основе Программы — в том числе под другим названием или логотипом;
+   — распространять, публиковать, продавать или сдавать в аренду Программу,
+     её код или её части;
+   — использовать код, оформление, логотипы и иконки Программы в других проектах;
+   — выдавать Программу или её части за свою работу.
+
+4. Сторонние библиотеки, которые использует Программа (Electron,
+   minecraft-java-core и другие из package.json), распространяются на условиях
+   своих собственных лицензий. Эта лицензия на них не распространяется.
+
+5. Программа предоставляется «как есть», без каких-либо гарантий.
+   Правообладатель не отвечает за любой ущерб от её использования.
+
+6. Minecraft — товарный знак Mojang Synergies AB. Программа не является
+   официальным продуктом Mojang или Microsoft и не связана с ними.
+
+По вопросам разрешений: Telegram https://t.me/IGROBAR ·
+Discord https://discord.gg/CxtzR2quvd
+
+────────────────────────────────────────────────────────────────────────
+
+ENGLISH
+
+1. The source code, design, logos, icons, texts and other materials of
+   IGROBAR Launcher (the "Software") are owned by IGROBAR (mdreval) and are
+   protected by copyright law.
+
+2. You may:
+   — download the ready-made builds of the Software from the official releases
+     (https://github.com/mdreval/ib-launcher/releases) and use them to play
+     Minecraft, on the IGROBAR server and in your own builds;
+   — view the source code on GitHub for reference.
+
+3. Without the copyright holder's written permission you may NOT:
+   — copy the source code of the Software, in whole or in part;
+   — modify it or release your own versions, forks, remakes or launchers based
+     on the Software, including under a different name or logo;
+   — distribute, publish, sell or rent the Software, its code or any part of it;
+   — use the Software's code, design, logos or icons in other projects;
+   — present the Software or any part of it as your own work.
+
+4. Third-party libraries used by the Software (Electron, minecraft-java-core and
+   others listed in package.json) are distributed under their own licenses.
+   This license does not apply to them.
+
+5. The Software is provided "as is", without warranty of any kind. The copyright
+   holder is not liable for any damage arising from its use.
+
+6. Minecraft is a trademark of Mojang Synergies AB. The Software is not an
+   official Mojang or Microsoft product and is not affiliated with them.
+
+For permissions: Telegram https://t.me/IGROBAR ·
+Discord https://discord.gg/CxtzR2quvd
